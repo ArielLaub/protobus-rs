@@ -47,6 +47,8 @@ struct Queue {
     owner: Option<u64>,
     auto_delete: bool,
     arguments: FieldTable,
+    /// The type it was created with: its `x-queue-type`, or the vhost default.
+    queue_type: String,
     messages: VecDeque<Stored>,
     /// (channel, consumer tag), in subscription order.
     consumers: Vec<(u64, String)>,
@@ -117,6 +119,8 @@ struct State {
     connect_attempts: usize,
     /// Deliveries handed to a consumer whose callback has not yet returned.
     pending: Arc<AtomicUsize>,
+    /// The vhost's default queue type; `None` is RabbitMQ's, classic.
+    default_queue_type: Option<String>,
 }
 
 type ClosedConnection = (Arc<CloseListeners<Option<String>>>, Option<String>);
@@ -147,7 +151,10 @@ struct Inner {
 /// redelivery; publisher confirms with mandatory returns; and the channel
 /// errors RabbitMQ raises for a missing exchange or queue (404), a
 /// redeclaration with different arguments (406) and an exclusive queue owned
-/// elsewhere (405). Deliveries to one consumer run one at a time, each awaited
+/// elsewhere (405). Queue types are compared as RabbitMQ compares them: a
+/// declare without `x-queue-type` means the vhost's default type (classic,
+/// or [`set_default_queue_type`](Self::set_default_queue_type)), and a quorum
+/// queue refuses `x-max-priority`, exclusivity and non-durability (406). Deliveries to one consumer run one at a time, each awaited
 /// before the next.
 ///
 /// Cheap to clone: every clone is the same broker.
@@ -483,6 +490,12 @@ impl MemoryBroker {
         });
     }
 
+    /// The vhost's default queue type, which a declare without `x-queue-type`
+    /// is created with and compared against. RabbitMQ's default is `classic`.
+    pub fn set_default_queue_type(&self, queue_type: &str) {
+        self.state().default_queue_type = Some(queue_type.to_string());
+    }
+
     /// While set, connecting fails.
     pub fn refuse_connections(&self, refuse: bool) {
         self.state().refuse = refuse;
@@ -578,6 +591,13 @@ impl MemoryBroker {
         self.state().queues.get(name).map_or(0, |q| q.consumers.len())
     }
 
+    /// The type the queue was created with: its `x-queue-type`, or the vhost
+    /// default when the declare named none.
+    pub fn queue_type(&self, name: &str) -> Option<String> {
+        self.state().queues.get(name).map(|q| q.queue_type.clone())
+    }
+
+    /// The arguments the queue was declared with, as sent.
     pub fn queue_arguments(&self, name: &str) -> Option<FieldTable> {
         self.state().queues.get(name).map(|q| q.arguments.clone())
     }
@@ -797,6 +817,19 @@ impl Channel for MemoryChannel {
             } else {
                 name.to_string()
             };
+            let queue_type = arguments
+                .get("x-queue-type")
+                .and_then(FieldValue::as_text)
+                .map(|t| t.to_string())
+                // As RabbitMQ: the vhost default never makes an exclusive or
+                // transient queue quorum; it stays classic.
+                .or_else(|| {
+                    state
+                        .default_queue_type
+                        .clone()
+                        .filter(|_| durable && !exclusive && !auto_delete)
+                })
+                .unwrap_or_else(|| "classic".to_string());
             if let Some(existing) = state.queues.get(&name) {
                 if existing.owner.is_some_and(|owner| owner != self.connection) {
                     return Err((
@@ -804,10 +837,24 @@ impl Channel for MemoryChannel {
                         format!("RESOURCE_LOCKED - cannot obtain exclusive access to locked queue '{name}'"),
                     ));
                 }
+                // A type-less declare is compared with the vhost default, so
+                // the type is compared as resolved, never as sent.
+                if existing.queue_type != queue_type {
+                    return Err((
+                        406,
+                        format!(
+                            "PRECONDITION_FAILED - inequivalent arg 'x-queue-type' for queue '{name}' in vhost '/': \
+                             received '{queue_type}' but current is '{}'",
+                            existing.queue_type
+                        ),
+                    ));
+                }
                 // RabbitMQ compares integer arguments by value, whatever their width.
                 let same = |a: &FieldTable, b: &FieldTable| {
-                    a.len() == b.len()
-                        && a.iter()
+                    let a: Vec<_> = a.iter().filter(|(k, _)| *k != "x-queue-type").collect();
+                    let b_len = b.keys().filter(|k| *k != "x-queue-type").count();
+                    a.len() == b_len
+                        && a.into_iter()
                             .all(|(k, v)| match (v.as_int(), b.get(k).and_then(FieldValue::as_int)) {
                                 (Some(x), Some(y)) => x == y,
                                 _ => b.get(k) == Some(v),
@@ -823,6 +870,37 @@ impl Channel for MemoryChannel {
                     ));
                 }
             } else {
+                match queue_type.as_str() {
+                    "classic" | "stream" => {}
+                    "quorum" => {
+                        let refused = if arguments.contains_key("x-max-priority") {
+                            Some("invalid arg 'x-max-priority'")
+                        } else if exclusive {
+                            Some("invalid property 'exclusive'")
+                        } else if auto_delete {
+                            Some("invalid property 'auto-delete'")
+                        } else if !durable {
+                            Some("invalid property 'non-durable'")
+                        } else {
+                            None
+                        };
+                        if let Some(what) = refused {
+                            return Err((
+                                406,
+                                format!(
+                                    "PRECONDITION_FAILED - {what} for queue '{name}' in vhost '/' of queue type \
+                                     rabbit_quorum_queue"
+                                ),
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err((
+                            406,
+                            format!("PRECONDITION_FAILED - invalid arg 'x-queue-type' for queue '{name}': '{other}'"),
+                        ));
+                    }
+                }
                 state.queues.insert(
                     name.clone(),
                     Queue {
@@ -830,6 +908,7 @@ impl Channel for MemoryChannel {
                         owner: exclusive.then_some(self.connection),
                         auto_delete,
                         arguments: arguments.clone(),
+                        queue_type,
                         messages: VecDeque::new(),
                         consumers: Vec::new(),
                         next_consumer: 0,

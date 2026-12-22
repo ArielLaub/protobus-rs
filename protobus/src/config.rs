@@ -97,6 +97,16 @@ pub fn expose_internal_errors() -> bool {
     env_bool("PROTOBUS_EXPOSE_INTERNAL_ERRORS", true)
 }
 
+/// Process-wide default for [`MessageServiceOptions::queue_type`](crate::MessageServiceOptions::queue_type),
+/// from `PROTOBUS_QUEUE_TYPE`: `quorum`, `classic` (any case), or unset /
+/// empty / `off` for no `x-queue-type` argument (the pre-2.1.0 declaration).
+/// Any other value is an [`InvalidQueueType`](crate::ErrorKind::InvalidQueueType)
+/// error, which fails a service at construction. A service's own `queue_type`
+/// option takes precedence. See docs/queue-type.md.
+pub fn queue_type() -> crate::Result<Option<crate::QueueType>> {
+    crate::queue_type::parse_env(raw("PROTOBUS_QUEUE_TYPE").as_deref())
+}
+
 /// RPC requests (topic). `BUS_EXCHANGE_NAME`, default `proto.bus`.
 pub fn bus_exchange_name() -> String {
     env_string("BUS_EXCHANGE_NAME", "proto.bus")

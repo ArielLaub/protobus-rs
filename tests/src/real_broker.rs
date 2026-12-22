@@ -178,6 +178,40 @@ impl VHost {
             == 200
     }
 
+    /// The queue's management record, or `None` when it does not exist.
+    fn queue_record(&self, queue: &str) -> Option<String> {
+        let (status, body) =
+            self.management
+                .request("GET", &format!("/api/queues/{}/{}", self.name, url_encode(queue)), "");
+        (status == 200).then_some(body)
+    }
+
+    /// The queue's type as the broker reports it (`classic`, `quorum`).
+    pub fn queue_type(&self, queue: &str) -> Option<String> {
+        string_values(&self.queue_record(queue)?, "type").into_iter().next()
+    }
+
+    /// The names of the queue's arguments, as the broker reports them, sorted.
+    /// The arguments object is flat: every value is a scalar.
+    pub fn queue_argument_keys(&self, queue: &str) -> Option<Vec<String>> {
+        let record = self.queue_record(queue)?;
+        let start = record.find("\"arguments\":{")? + "\"arguments\":{".len();
+        let end = start + record[start..].find('}')?;
+        let object = &record[start..end];
+        let mut keys: Vec<String> = object
+            .match_indices('"')
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+            .chunks(2)
+            .filter_map(|pair| match pair {
+                [open, close] if object[close + 1..].starts_with(':') => Some(object[open + 1..*close].to_string()),
+                _ => None,
+            })
+            .collect();
+        keys.sort();
+        Some(keys)
+    }
+
     /// Close every connection to this vhost from the broker's side. The
     /// management API learns of connections a few seconds late, so this waits
     /// until it has seen at least `at_least`. Returns how many were closed.

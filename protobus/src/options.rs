@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::amqp::Transport;
 use crate::connection::ReconnectionOptions;
 use crate::listeners::{EventRetryOptions, RetryOptions};
+use crate::queue_type::QueueType;
 
 /// Options for a unary call or a one-way publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +114,16 @@ pub struct MessageServiceOptions {
     pub max_priority: Option<i64>,
     /// Retry for this service's event subscriptions; off by default.
     pub event_retry: EventRetryOptions,
+    /// The RabbitMQ queue type of every durable named queue this service
+    /// declares: the request queue, `<Service>.Events`, and the `.Retry` /
+    /// `.DLQ` of each. `Some` adds `x-queue-type`; `None` falls back to
+    /// [`config::queue_type`](crate::config::queue_type) (`PROTOBUS_QUEUE_TYPE`),
+    /// and with that unset too nothing is added: the pre-2.1.0 declaration.
+    ///
+    /// Quorum together with `max_priority` is an
+    /// [`InvalidQueueType`](crate::ErrorKind::InvalidQueueType) error: a quorum
+    /// queue has no `x-max-priority`. See docs/queue-type.md.
+    pub queue_type: Option<QueueType>,
     /// Run this service's handlers one at a time: requests, stream producers
     /// and events never overlap. Off by default: handlers run in parallel, and
     /// the `Send + Sync` bound on a handler already makes shared state safe.
@@ -132,6 +143,7 @@ impl Default for MessageServiceOptions {
             processing_timeout_ms: None,
             max_priority: None,
             event_retry: EventRetryOptions::default(),
+            queue_type: None,
             serialize_handlers: false,
         }
     }

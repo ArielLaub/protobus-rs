@@ -28,6 +28,7 @@ for tests and for programs that cannot set their environment; `unset` and
 | `AMQP_HEARTBEAT_SECONDS` | 30 | heartbeat; a `heartbeat` in the broker URL wins |
 | `SHUTDOWN_DRAIN_TIMEOUT_MS` | 30000 | how long shutdown waits for work in hand |
 | `PROTOBUS_EXPOSE_INTERNAL_ERRORS` | true | send an unhandled error's message to the caller; see [Errors](errors.md) |
+| `PROTOBUS_QUEUE_TYPE` | unset | `quorum` or `classic`: the `x-queue-type` of every durable service queue (a service's `queue_type` option wins). Unset, empty or `off`: none sent. Anything else fails the service at construction. See [Queue Type](queue-type.md) |
 
 The exchange names are part of the wire protocol: every process on one bus,
 whatever its language, must agree on them.

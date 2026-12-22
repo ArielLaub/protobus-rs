@@ -31,6 +31,7 @@ mod message_factory;
 mod message_service;
 mod options;
 mod priority;
+mod queue_type;
 mod runnable_service;
 mod service_proxy;
 mod stream;
@@ -56,6 +57,7 @@ pub use message_factory::{MessageFactory, DESCRIPTOR_SET_EXTENSIONS, TYPES_PROTO
 pub use message_service::{CallContext, MessageService};
 pub use options::{CallOptions, ContextOptions, MessageServiceOptions, StreamOptions};
 pub use priority::{validate_max_priority, validate_priority};
+pub use queue_type::QueueType;
 pub use runnable_service::RunnableService;
 pub use service_proxy::ServiceProxy;
 pub use stream::{Stream, StreamWriter};

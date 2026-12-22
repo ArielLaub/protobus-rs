@@ -12,6 +12,7 @@ use prost_reflect::{DynamicMessage, ReflectMessage};
 use tokio::sync::mpsc;
 
 use crate::amqp::{BoxFuture, FieldTable};
+use crate::config;
 use crate::connection::{CancelToken, HandlerFailure, HandlerResult, MessageHandler, MessageHandlerContext};
 use crate::context::Context;
 use crate::errors::{sanitize_error_for_client, Error, ErrorKind, Result};
@@ -108,20 +109,33 @@ impl MessageService {
     /// segments until one names a known service.
     pub fn new(context: &Context, service_name: impl Into<String>, options: MessageServiceOptions) -> Result<Self> {
         let connection = context.connection();
-        let listener = MessageListener::new(
+        // Resolved once, so the request and event listeners can never disagree.
+        // The environment default is read here, at construction: a bad value
+        // fails the service before any broker I/O.
+        let queue_type = match options.queue_type {
+            Some(queue_type) => Some(queue_type),
+            None => config::queue_type()?,
+        };
+        let listener = MessageListener::with_queue_type(
             connection,
             options.late_ack,
             options.max_concurrent,
             Some(options.retry.clone()),
             options.processing_timeout_ms,
             options.max_priority,
+            queue_type,
         )?;
         listener.set_build_error_reply(Arc::new(build_failure_reply));
         Ok(MessageService {
             inner: Arc::new(Inner {
                 context: context.clone(),
                 service_name: service_name.into(),
-                event_listener: EventListener::new(connection, context.factory(), Some(options.event_retry.clone())),
+                event_listener: EventListener::with_queue_type(
+                    connection,
+                    context.factory(),
+                    Some(options.event_retry.clone()),
+                    queue_type,
+                ),
                 cancel_listener: CancelListener::new(connection),
                 turn: options
                     .serialize_handlers

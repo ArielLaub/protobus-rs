@@ -56,7 +56,12 @@ per-queue TTL with dead-lettering; priority queues; per-consumer prefetch with
 acknowledgement, rejection and redelivery; publisher confirms with mandatory
 returns; and the channel errors RabbitMQ raises for a missing exchange or queue
 (404), a redeclaration with different arguments (406) and an exclusive queue
-owned elsewhere (405).
+owned elsewhere (405). It compares `x-queue-type` as RabbitMQ does: a declare
+without it means the vhost's default type (`set_default_queue_type`, classic
+unless set), so a type-less redeclare of a quorum queue is the same 406
+"inequivalent arg 'x-queue-type'" a real broker gives, and a quorum queue
+refuses `x-max-priority`. `queue_type(name)` reports the type a queue was
+created with.
 
 | Fault injection | |
 |---|---|
