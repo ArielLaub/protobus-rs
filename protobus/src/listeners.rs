@@ -17,6 +17,7 @@ use crate::connection::{
 use crate::errors::{Error, ErrorKind, Result};
 use crate::message_factory::MessageFactory;
 use crate::priority;
+use crate::queue_type::{self, QueueType};
 use crate::trie::Trie;
 use crate::wire;
 
@@ -89,6 +90,8 @@ struct ListenerConfig {
     max_concurrent: Option<u32>,
     message_ttl_ms: Option<u64>,
     max_priority: Option<u8>,
+    /// `x-queue-type` for this listener's durable named queues; `None` sends none.
+    queue_type: Option<QueueType>,
     processing_timeout_ms: Option<u64>,
     /// Handle deliveries in order; see [`ConsumeOptions::ordered`].
     ordered: bool,
@@ -246,6 +249,24 @@ impl BaseListener {
         }
         if let Some(max) = self.inner.config.max_priority {
             args.insert("x-max-priority".into(), FieldValue::I32(i32::from(max)));
+        }
+        // Never on an anonymous queue: it is exclusive, which quorum is not.
+        if self.state().is_anonymous {
+            args
+        } else {
+            self.with_queue_type(args)
+        }
+    }
+
+    /// `args` plus `x-queue-type` when a queue type is configured.
+    ///
+    /// Every durable named queue of a service goes through here: the main
+    /// queue above, and the `.Retry` / `.DLQ` of the request and event retry
+    /// ladders. A service whose main queue is quorum but whose retry queue is
+    /// declared without a type restarts into the same 406 the option prevents.
+    fn with_queue_type(&self, mut args: FieldTable) -> FieldTable {
+        if let Some(queue_type) = self.inner.config.queue_type {
+            args.insert("x-queue-type".into(), FieldValue::from(queue_type.as_str().to_string()));
         }
         args
     }
@@ -579,8 +600,8 @@ impl BaseListener {
         let dlq = format!("{base}.DLQ");
         let retry_queue = format!("{base}.Retry");
         let retry_exchange = format!("{base}.Retry.Exchange");
-        let none = FieldTable::new();
-        raw.declare_queue(&dlq, true, false, false, &none).await?;
+        let dlq_arguments = self.with_queue_type(FieldTable::new());
+        raw.declare_queue(&dlq, true, false, false, &dlq_arguments).await?;
         let dead_letter_exchange = if event {
             let redelivery = format!("{base}.Redelivery");
             self.connection()
@@ -595,13 +616,14 @@ impl BaseListener {
         args.insert("x-message-ttl".into(), FieldValue::I64(retry_delay_ms as i64));
         // No x-dead-letter-routing-key: the message's own routing key is kept.
         args.insert("x-dead-letter-exchange".into(), FieldValue::from(dead_letter_exchange));
+        let args = self.with_queue_type(args);
         if let Err(e) = raw.declare_queue(&retry_queue, true, false, false, &args).await {
             if e.precondition_failed() {
                 return Err(Error::new(
                     ErrorKind::RetryQueueMismatch,
                     format!(
                         "retry queue '{retry_queue}' already exists with different arguments (most likely a different \
-                         retryDelayMs, now {retry_delay_ms}ms). RabbitMQ cannot change a queue's x-message-ttl in place: \
+                         retryDelayMs or queueType, now {retry_delay_ms}ms). RabbitMQ cannot change a queue's x-message-ttl in place: \
                          drain and delete the queue, or keep the original retryDelayMs. Original error: {e}"
                     ),
                 ));
@@ -732,6 +754,7 @@ impl CallbackListener {
                     max_concurrent: None,
                     message_ttl_ms: None,
                     max_priority: None,
+                    queue_type: None,
                     processing_timeout_ms: None,
                     ordered: true,
                     retry: RetryTopology::None,
@@ -764,7 +787,34 @@ impl MessageListener {
         processing_timeout_ms: Option<u64>,
         max_priority: Option<i64>,
     ) -> Result<Self> {
+        Self::with_queue_type(
+            connection,
+            late_ack,
+            max_concurrent,
+            retry,
+            processing_timeout_ms,
+            max_priority,
+            None,
+        )
+    }
+
+    /// As [`new`](Self::new), declaring the queue and its retry ladder with
+    /// `x-queue-type` when `queue_type` is set. Quorum together with a
+    /// `max_priority` is an [`InvalidQueueType`](ErrorKind::InvalidQueueType)
+    /// error, before any broker I/O.
+    pub fn with_queue_type(
+        connection: &Connection,
+        late_ack: bool,
+        max_concurrent: Option<u32>,
+        retry: Option<RetryOptions>,
+        processing_timeout_ms: Option<u64>,
+        max_priority: Option<i64>,
+        queue_type: Option<QueueType>,
+    ) -> Result<Self> {
+        // Validated here, at construction, so a bad value fails before any
+        // broker I/O rather than as a 406 that closes the channel.
         let max_priority = priority::validate_max_priority(max_priority)?;
+        queue_type::check_max_priority(queue_type, max_priority)?;
         // Priority can only reorder messages still in the queue, and an
         // early-ack consumer has no prefetch: the broker hands it the whole
         // backlog. Refused, because it would do nothing.
@@ -787,6 +837,7 @@ impl MessageListener {
                     max_concurrent: Some(max_concurrent.filter(|n| *n > 0).unwrap_or(1)),
                     message_ttl_ms: retry.message_ttl_ms,
                     max_priority,
+                    queue_type,
                     processing_timeout_ms,
                     ordered: false,
                     retry: RetryTopology::Message {
@@ -846,6 +897,18 @@ pub struct EventListener {
 
 impl EventListener {
     pub fn new(connection: &Connection, factory: &MessageFactory, retry: Option<EventRetryOptions>) -> Self {
+        Self::with_queue_type(connection, factory, retry, None)
+    }
+
+    /// As [`new`](Self::new), declaring a NAMED queue and its retry ladder
+    /// with `x-queue-type` when `queue_type` is set. An anonymous queue never
+    /// carries it.
+    pub fn with_queue_type(
+        connection: &Connection,
+        factory: &MessageFactory,
+        retry: Option<EventRetryOptions>,
+        queue_type: Option<QueueType>,
+    ) -> Self {
         let retry = retry.unwrap_or_default();
         EventListener {
             base: BaseListener::new(
@@ -858,6 +921,7 @@ impl EventListener {
                     max_concurrent: None,
                     message_ttl_ms: None,
                     max_priority: None,
+                    queue_type,
                     processing_timeout_ms: None,
                     ordered: false,
                     retry: RetryTopology::Event {

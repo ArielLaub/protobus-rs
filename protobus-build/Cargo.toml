@@ -16,4 +16,4 @@ path = "src/main.rs"
 prost-build.workspace = true
 prost-types.workspace = true
 prost.workspace = true
-protobus-schema = { path = "../protobus-schema", version = "2.0.0" }
+protobus-schema = { path = "../protobus-schema", version = "2.1.0" }

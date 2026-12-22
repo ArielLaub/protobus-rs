@@ -24,7 +24,7 @@ for any of them and the other way round, with streaming, events, custom types
 and error codes included. They are listed under
 [Wire compatibility](#wire-compatibility).
 
-**Status: new.** 2.0.0 is the first release of the Rust port. It is at feature
+**Status: new.** 2.0.0 was the first release of the Rust port; 2.1.0 is current. It is at feature
 parity with the TypeScript port's runtime, and its
 [cross-language suite](crosslang/README.md) runs it against the other ports'
 real libraries, in both directions, on RabbitMQ.
@@ -267,6 +267,10 @@ registers each rpc's handler directly.
   `build.rs` with `custom_type`. See [Code generation](docs/codegen.md).
 - **Priority.** `max_priority` makes a service queue a priority queue, and
   `CallOptions::priority` lets a control message overtake a bulk backlog.
+- **Queue type.** `queue_type: Some(QueueType::Quorum)` (or
+  `PROTOBUS_QUEUE_TYPE`) declares every durable service queue with that
+  `x-queue-type`, so a service restarts cleanly against quorum queues on a
+  classic-default vhost. See [Queue Type](docs/queue-type.md).
 - **Instance-named services.** Many instances can serve one contract under
   their own names (`Calculator.Service.east`), each addressed by its own proxy.
 - **Processing timeout.** `processing_timeout_ms` caps one attempt at a unary

@@ -90,7 +90,7 @@ reference: `Handled`, `Protocol`, `InvalidMethod`, `Remote`, `RpcTimeout`,
 `ProcessingTimeout`, the publish outcomes, `StreamTimeout`,
 `StreamBackpressure`, `StreamSequence`, `Disconnected`, `NotConnected`,
 `NotReady`, `Reconnection`, the validation errors (`InvalidPriority`,
-`InvalidMessageId`, `InvalidRequest`, ...), the schema errors (`Schema`,
+`InvalidQueueType`, `InvalidMessageId`, `InvalidRequest`, ...), the schema errors (`Schema`,
 `MissingProto`, `InvalidServiceName`, `UnknownMethod`, `CustomTypeRange`), and
 `Amqp` for a broker-reported failure, whose `reply_code()` is the AMQP code
 (404, 406, ...). `Error::name()` is the class name the other ports give the

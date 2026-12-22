@@ -80,6 +80,7 @@ after the attempt has been written off.
 | `processing_timeout_ms` | `MESSAGE_PROCESSING_TIMEOUT` | one attempt's limit |
 | `max_priority` | none | declare the queue with `x-max-priority`; see below |
 | `event_retry` | off | retry for the service's event subscriptions; see [Events](events.md) |
+| `queue_type` | `PROTOBUS_QUEUE_TYPE`, else none | the `x-queue-type` of every durable queue of the service; see [Queue Type](queue-type.md) |
 | `serialize_handlers` | false | run the service's handlers one at a time; see [Threading](threading.md) |
 
 ## Priorities

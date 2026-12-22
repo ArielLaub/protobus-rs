@@ -61,6 +61,9 @@ pub enum ErrorKind {
     AlreadyInitialized,
     AlreadyStarted,
     InvalidPriority,
+    /// An unknown `queue_type` / `PROTOBUS_QUEUE_TYPE`, or quorum together
+    /// with a `max_priority`. Raised at construction, before any broker I/O.
+    InvalidQueueType,
     InvalidMessageId,
     RetryQueueMismatch,
     MissingProto,
@@ -352,6 +355,7 @@ impl Error {
             ErrorKind::AlreadyInitialized => "AlreadyInitializedError",
             ErrorKind::AlreadyStarted => "AlreadyStartedError",
             ErrorKind::InvalidPriority => "InvalidPriorityError",
+            ErrorKind::InvalidQueueType => "InvalidQueueTypeError",
             ErrorKind::InvalidMessageId => "InvalidMessageIdError",
             ErrorKind::RetryQueueMismatch => "RetryQueueMismatchError",
             ErrorKind::MissingProto => "MissingProtoError",

@@ -517,3 +517,182 @@ async fn a_connection_the_broker_closes_is_restored() {
     real.server.close().await;
     protobus::config::unset("SHUTDOWN_DRAIN_TIMEOUT_MS");
 }
+
+// ---- queue_type ------------------------------------------------------------------
+//
+// On a vhost whose default queue type is classic (the RabbitMQ default). The
+// regression these pin: queues created quorum, services declaring without
+// `x-queue-type`, and RabbitMQ refusing every restart with 406 "inequivalent
+// arg 'x-queue-type'". With `queue_type: Quorum` the same restart redeclares
+// cleanly, and RPC, retry and events keep working on quorum queues.
+
+const QT_DURABLE: [&str; 6] = [
+    "suite.Calc",
+    "suite.Calc.Retry",
+    "suite.Calc.DLQ",
+    "suite.Calc.Events",
+    "suite.Calc.Events.Retry",
+    "suite.Calc.Events.DLQ",
+];
+
+struct Typed {
+    server: Context,
+    service: MessageService,
+    seen: Arc<Seen>,
+    events: Arc<Mutex<Vec<String>>>,
+    event_failures_left: Arc<AtomicUsize>,
+}
+
+impl Typed {
+    async fn start(vhost: &VHost, queue_type: Option<protobus::QueueType>) -> protobus::Result<Typed> {
+        let server = context(vhost).await;
+        let handler = Calc::default();
+        let seen = handler.seen.clone();
+        let options = MessageServiceOptions {
+            queue_type,
+            retry: RetryOptions {
+                max_retries: 3,
+                retry_delay_ms: 200,
+                message_ttl_ms: None,
+            },
+            event_retry: EventRetryOptions {
+                max_retries: 2,
+                retry_delay_ms: 200,
+            },
+            ..Default::default()
+        };
+        let service: MessageService = CalcService::with_options(&server, CalcService::NAME, handler, options)?.into();
+        if let Err(e) = service.init().await {
+            server.close().await;
+            return Err(e);
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let event_failures_left = Arc::new(AtomicUsize::new(0));
+        let (log, left) = (events.clone(), event_failures_left.clone());
+        service
+            .subscribe_event(
+                move |placed: Placed, _| {
+                    let n = left.load(Ordering::SeqCst);
+                    let failed = n > 0
+                        && left
+                            .compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok();
+                    if !failed {
+                        log.lock().unwrap().push(placed.id);
+                    }
+                    async move {
+                        if failed {
+                            Err(Error::failure("event transient"))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                },
+                None,
+            )
+            .await?;
+        Ok(Typed {
+            server,
+            service,
+            seen,
+            events,
+            event_failures_left,
+        })
+    }
+
+    async fn stop(self) {
+        self.service.close().await;
+        self.server.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quorum_every_durable_queue_is_quorum_and_rpc_retry_and_events_work() {
+    let Some(vhost) = VHost::create() else { return };
+    let typed = Typed::start(&vhost, Some(protobus::QueueType::Quorum)).await.unwrap();
+    for queue in QT_DURABLE {
+        assert_eq!(vhost.queue_type(queue).as_deref(), Some("quorum"), "{queue}");
+    }
+    assert_eq!(
+        vhost.queue_argument_keys("suite.Calc.Retry").unwrap(),
+        ["x-dead-letter-exchange", "x-message-ttl", "x-queue-type"]
+    );
+
+    let client = context(&vhost).await;
+    let calc = CalcProxy::new(&client).unwrap();
+    assert_eq!(calc.add(AddRequest { a: 40, b: 2 }).await.unwrap().result, 42);
+
+    // Two failures climb the .Retry ladder (TTL + dead-letter on a quorum queue) and succeed.
+    let flaky = FailRequest {
+        how: "unhandled".into(),
+        times: 2,
+        ..Default::default()
+    };
+    let answer = calc
+        .fail_with(flaky, CallOptions::new().message_id("m-quorum"))
+        .await
+        .unwrap();
+    assert_eq!(answer.result, 3);
+    assert_eq!(typed.seen.attempts_of("m-quorum"), 3);
+
+    // One event failure climbs the event ladder, then the event lands.
+    typed.event_failures_left.store(1, Ordering::SeqCst);
+    client
+        .publish_event(
+            &Placed {
+                id: "hello".into(),
+                amount: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let events = typed.events.clone();
+    assert!(settled(|| events.lock().unwrap().iter().any(|id| id == "hello")).await);
+    assert_eq!(typed.event_failures_left.load(Ordering::SeqCst), 0);
+
+    // A restart redeclares every queue without a 406.
+    typed.stop().await;
+    let again = Typed::start(&vhost, Some(protobus::QueueType::Quorum)).await.unwrap();
+    assert_eq!(vhost.queue_type("suite.Calc").as_deref(), Some("quorum"));
+    again.stop().await;
+    client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_queue_type_a_quorum_queue_refuses_the_restart_and_quorum_fixes_it() {
+    let Some(vhost) = VHost::create() else { return };
+    Typed::start(&vhost, Some(protobus::QueueType::Quorum))
+        .await
+        .unwrap()
+        .stop()
+        .await;
+    // The vhost default is classic: a declare without x-queue-type is refused.
+    let e = Typed::start(&vhost, None).await.err().expect("the outage reproduces");
+    assert!(e.to_string().contains("inequivalent arg 'x-queue-type'"), "{e}");
+    Typed::start(&vhost, Some(protobus::QueueType::Quorum))
+        .await
+        .unwrap()
+        .stop()
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unset_the_queues_are_classic_with_the_previous_arguments() {
+    let Some(vhost) = VHost::create() else { return };
+    let typed = Typed::start(&vhost, None).await.unwrap();
+    assert_eq!(vhost.queue_type("suite.Calc").as_deref(), Some("classic"));
+    // RabbitMQ 4.x records the vhost default it applied as x-queue-type on the
+    // queue; everything else must be what 2.0.0 sent (nothing). What the
+    // client SENDS is pinned byte for byte in tests/tests/queue_type.rs.
+    for queue in [
+        "suite.Calc",
+        "suite.Calc.DLQ",
+        "suite.Calc.Events",
+        "suite.Calc.Events.DLQ",
+    ] {
+        let keys = vhost.queue_argument_keys(queue).unwrap();
+        assert!(keys.iter().all(|k| k == "x-queue-type"), "{queue}: {keys:?}");
+    }
+    typed.stop().await;
+}
